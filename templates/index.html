@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Face Detection Web UI</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            background: #0f172a;
+            color: #e2e8f0;
+        }
+        .layout {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 28px;
+        }
+        .title {
+            font-size: 30px;
+            margin-bottom: 6px;
+        }
+        .subtitle {
+            color: #94a3b8;
+            margin-bottom: 22px;
+        }
+        .grid { display: grid; grid-template-columns: 360px 1fr; gap: 20px; align-items: start; }
+        .panel {
+            background: #111827;
+            border: 1px solid #1f2937;
+            border-radius: 14px;
+            padding: 18px;
+        }
+        .btn {
+            padding: 10px 16px;
+            border: none;
+            background: linear-gradient(135deg, #2563eb, #7c3aed);
+            color: #fff;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            margin-top: 10px;
+        }
+        .error {
+            color: #fda4af;
+            font-weight: 600;
+        }
+        video, canvas { width: 100%; border-radius: 8px; border: 1px solid #334155; background: #020617; }
+        .metric {
+            display: inline-block;
+            margin-right: 10px;
+            margin-top: 8px;
+            padding: 8px 12px;
+            border-radius: 999px;
+            background: #1e293b;
+            color: #cbd5e1;
+            border: 1px solid #334155;
+        }
+        label {
+            display: block;
+            margin-top: 10px;
+            margin-bottom: 5px;
+            color: #cbd5e1;
+            font-size: 14px;
+        }
+        input, select {
+            width: 100%;
+            padding: 10px;
+            border-radius: 8px;
+            border: 1px solid #334155;
+            background: #0b1220;
+            color: #e2e8f0;
+        }
+        .status { margin-top: 12px; color: #93c5fd; font-size: 14px; }
+        .events {
+            margin-top: 12px;
+            font-size: 13px;
+            color: #cbd5e1;
+            background: #0b1220;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 8px;
+            min-height: 80px;
+        }
+        .events div { padding: 2px 0; border-bottom: 1px dashed #1e293b; }
+        .events div:last-child { border-bottom: none; }
+    </style>
+</head>
+<body>
+    <div class="layout">
+        <div class="title">Face Detection Studio</div>
+        <div class="subtitle">Live webcam detection with browser camera and real-time face boxes.</div>
+
+        <div class="grid">
+            <div class="panel">
+                <label for="detector">Detector</label>
+                <select id="detector" name="detector">
+                    <option value="haar" selected>Haar Cascade (recommended for webcam)</option>
+                    <option value="dnn">DNN (higher accuracy)</option>
+                </select>
+
+                <label for="confidence">DNN confidence threshold</label>
+                <input id="confidence" type="number" step="0.05" min="0.1" max="0.99" value="0.6" name="confidence">
+
+                <button class="btn" id="startBtn" type="button">Start Webcam Detection</button>
+                <button class="btn" id="stopBtn" type="button">Stop</button>
+                <button class="btn" id="resetBtn" type="button">Reset Session</button>
+                <button class="btn" id="exportBtn" type="button">Export Session Report</button>
+                <div id="error" class="error"></div>
+                <div id="status" class="status">Status: idle</div>
+            </div>
+
+            <div class="panel">
+                <span class="metric" id="facesMetric">Faces: 0</span>
+                <span class="metric" id="detectorMetric">Detector: haar</span>
+                <span class="metric" id="uniqueMetric">Unique: 0</span>
+                <span class="metric" id="fpsMetric">FPS: 0.0</span>
+                <span class="metric" id="latencyMetric">Latency: 0ms</span>
+                <video id="video" autoplay playsinline muted></video>
+                <canvas id="overlay"></canvas>
+                <div class="events" id="eventsBox">No events yet.</div>
+            </div>
+        </div>
+    </div>
+    <script>
+        const video = document.getElementById("video");
+        const canvas = document.getElementById("overlay");
+        const ctx = canvas.getContext("2d");
+        const startBtn = document.getElementById("startBtn");
+        const stopBtn = document.getElementById("stopBtn");
+        const resetBtn = document.getElementById("resetBtn");
+        const exportBtn = document.getElementById("exportBtn");
+        const errorEl = document.getElementById("error");
+        const statusEl = document.getElementById("status");
+        const facesMetric = document.getElementById("facesMetric");
+        const detectorMetric = document.getElementById("detectorMetric");
+        const detectorInput = document.getElementById("detector");
+        const confidenceInput = document.getElementById("confidence");
+        const uniqueMetric = document.getElementById("uniqueMetric");
+        const fpsMetric = document.getElementById("fpsMetric");
+        const eventsBox = document.getElementById("eventsBox");
+        const latencyMetric = document.getElementById("latencyMetric");
+
+        let stream = null;
+        let timer = null;
+        const fpsMs = 220;
+        let lastFrameMs = null;
+
+        function setStatus(text) {
+            statusEl.textContent = "Status: " + text;
+        }
+
+        function stopLoop() {
+            if (timer) {
+                clearInterval(timer);
+                timer = null;
+            }
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+                stream = null;
+            }
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            setStatus("stopped");
+        }
+
+        async function detectFrame() {
+            if (!stream || video.videoWidth === 0 || video.videoHeight === 0) return;
+
+            const detector = detectorInput.value;
+            const confidence = parseFloat(confidenceInput.value || "0.6");
+            detectorMetric.textContent = "Detector: " + detector;
+
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const frame = canvas.toDataURL("image/jpeg", 0.75);
+
+            try {
+                const res = await fetch("/api/detect-frame", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({ frame, detector, confidence })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || "Detection failed.");
+
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                for (const box of data.boxes) {
+                    ctx.strokeStyle = "#22c55e";
+                    ctx.lineWidth = 3;
+                    ctx.strokeRect(box.x, box.y, box.w, box.h);
+                    ctx.font = "16px Arial";
+                    ctx.fillStyle = "#22c55e";
+                    const label = `ID ${box.track_id}`;
+                    ctx.fillText(label, box.x, Math.max(20, box.y - 8));
+                }
+                facesMetric.textContent = "Faces: " + data.count;
+                uniqueMetric.textContent = "Unique: " + (data.stats?.total_unique ?? 0);
+                latencyMetric.textContent = "Latency: " + ((data.stats?.last_latency_ms ?? 0).toFixed ? data.stats.last_latency_ms.toFixed(1) : data.stats?.last_latency_ms ?? 0) + "ms";
+                if (lastFrameMs) {
+                    const now = performance.now();
+                    const fps = 1000 / Math.max(1, now - lastFrameMs);
+                    fpsMetric.textContent = "FPS: " + fps.toFixed(1);
+                    lastFrameMs = now;
+                } else {
+                    lastFrameMs = performance.now();
+                }
+                if (Array.isArray(data.events) && data.events.length > 0) {
+                    eventsBox.innerHTML = data.events.slice().reverse().map(e =>
+                        `<div>${e.time} - Track ${e.track_id} ${e.type}</div>`
+                    ).join("");
+                } else {
+                    eventsBox.textContent = "No events yet.";
+                }
+                errorEl.textContent = "";
+                setStatus("running");
+            } catch (err) {
+                errorEl.textContent = err.message;
+                setStatus("error");
+            }
+        }
+
+        startBtn.addEventListener("click", async () => {
+            try {
+                errorEl.textContent = "";
+                stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                video.srcObject = stream;
+                await video.play();
+                setStatus("starting");
+                lastFrameMs = performance.now();
+                if (timer) clearInterval(timer);
+                timer = setInterval(detectFrame, fpsMs);
+            } catch (err) {
+                errorEl.textContent = "Webcam access failed: " + err.message;
+                setStatus("error");
+            }
+        });
+
+        stopBtn.addEventListener("click", stopLoop);
+
+        resetBtn.addEventListener("click", async () => {
+            try {
+                const res = await fetch("/api/reset-session", { method: "POST" });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || "Reset failed.");
+                facesMetric.textContent = "Faces: 0";
+                uniqueMetric.textContent = "Unique: 0";
+                eventsBox.textContent = "No events yet.";
+                latencyMetric.textContent = "Latency: 0ms";
+                errorEl.textContent = "";
+                setStatus("session reset");
+            } catch (err) {
+                errorEl.textContent = err.message;
+            }
+        });
+
+        exportBtn.addEventListener("click", async () => {
+            try {
+                const detector = detectorInput.value;
+                const res = await fetch("/api/export-session", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({ detector })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || "Export failed.");
+                setStatus("report exported");
+                errorEl.textContent = "Saved: " + data.path;
+            } catch (err) {
+                errorEl.textContent = err.message;
+            }
+        });
+
+        window.addEventListener("beforeunload", stopLoop);
+    </script>
+</body>
+</html>

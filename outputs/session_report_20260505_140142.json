@@ -1,0 +1,25 @@
+{
+  "source": "webcam-session",
+  "detector": "haar",
+  "frames": 46,
+  "max_faces": 1,
+  "avg_faces": 0.8260869565217391,
+  "generated_at": "2026-05-05T08:31:42Z",
+  "session": {
+    "session_started_at": "2026-05-05T14:01:09",
+    "frames_processed": 46,
+    "active_tracks": 1,
+    "total_unique": 1,
+    "max_faces": 1,
+    "avg_faces": 0.826,
+    "last_latency_ms": 17.11
+  },
+  "events": [
+    {
+      "type": "enter",
+      "track_id": 1,
+      "frame": 1,
+      "time": "2026-05-05T14:01:30"
+    }
+  ]
+}
